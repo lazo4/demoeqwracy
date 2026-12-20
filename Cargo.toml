@@ -1,0 +1,11 @@
+[package]
+name = "demoeqwracy"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "dqw"
+path = "src/main.rs"
+
+[dependencies]
+objc2-metal = "0.3.2"
