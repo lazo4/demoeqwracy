@@ -3,13 +3,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use clap::Parser;
+use crate::gguf::parse_gguf;
 
-#[derive(Parser, Debug)]
-#[command(version, about, long_about = None)]
-struct Args {
-    hf_path: String,
-}
+pub mod gguf;
 
 pub fn hf_hub_cache_dir() -> PathBuf {
     if let Ok(p) = env::var("HF_HUB_CACHE") {
@@ -89,9 +85,7 @@ pub fn collect_ggufs(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
 }
 
 fn main() {
-    let args = Args::parse();
+    let resolved = resolve_from_hf_cache("unsloth/Qwen3.5-2B-GGUF").unwrap();
 
-    let resolved = resolve_from_hf_cache(args.hf_path.as_str()).unwrap();
-
-    println!("resolved to {}", resolved.display());
+    parse_gguf(&resolved).unwrap();
 }
