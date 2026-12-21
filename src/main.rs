@@ -3,9 +3,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use tokenizers::{DecodeOptions, EncodeOptions};
+
 use crate::gguf::parse_gguf;
 
 pub mod gguf;
+pub mod tokenizer;
 
 pub fn hf_hub_cache_dir() -> PathBuf {
     if let Ok(p) = env::var("HF_HUB_CACHE") {
@@ -86,6 +89,22 @@ pub fn collect_ggufs(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
 
 fn main() {
     let resolved = resolve_from_hf_cache("unsloth/Qwen3.5-2B-GGUF").unwrap();
+    let gguf = parse_gguf(&resolved).unwrap();
+    let tokenizer = tokenizer::build_tokenizer(&gguf).unwrap();
 
-    parse_gguf(&resolved).unwrap();
+    let encodings = tokenizer
+        .encode(
+            "<|im_start|>user\nHello!<|im_end|>\n",
+            &EncodeOptions::default(),
+        )
+        .wait()
+        .unwrap();
+    println!("IDs: {:?}", encodings[0].ids());
+
+    let mut decode_opts = DecodeOptions::default();
+    decode_opts.skip_special_tokens = false;
+
+    let text = tokenizer.decode(encodings[0].ids(), &decode_opts).unwrap();
+    println!("Decoded: {:?}", text);
+    // Prints: "<|im_start|>user\nHello!\n<|im_end|>\n"
 }
