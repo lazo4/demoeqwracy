@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fs::File,
     io::{self, BufReader, Read},
     path::Path,
@@ -22,6 +23,20 @@ fn read_gguf_bool<R: Read>(r: &mut R) -> io::Result<bool> {
             format!("invalid GGUF bool byte: {other:#04x} (expected 0 or 1)"),
         )),
     }
+}
+
+#[derive(Debug)]
+pub struct GgufFile {
+    pub metadata: HashMap<String, GgufMetadataValue>,
+    pub tensors: Vec<TensorInfo>,
+}
+
+#[derive(Debug)]
+pub struct TensorInfo {
+    pub name: String,
+    pub shape: Vec<u64>,
+    pub offset: u64,
+    pub ggml_type: GgmlTensorType,
 }
 
 #[derive(Debug)]
@@ -152,7 +167,7 @@ impl TryFrom<u32> for GgmlTensorType {
     }
 }
 
-pub fn parse_gguf(file: &Path) -> io::Result<()> {
+pub fn parse_gguf(file: &Path) -> io::Result<GgufFile> {
     let file = File::open(file)?;
     let mut reader = BufReader::new(file);
 
@@ -177,31 +192,41 @@ pub fn parse_gguf(file: &Path) -> io::Result<()> {
         ));
     }
 
+    let mut gguf_metadata = HashMap::new();
+
     for _ in 0..kv_count {
         let key = read_gguf_string(&mut reader)?;
         let val_type = reader.read_u32::<LittleEndian>()?;
         let val = GgufMetadataValue::read_from(&mut reader, val_type)?;
+
+        gguf_metadata.insert(key, val);
     }
 
     // Parse tensor info
+    let mut tensor_info = Vec::new();
     for _ in 0..tensor_count {
         let name = read_gguf_string(&mut reader)?;
         let n_dimensions = reader.read_u32::<LittleEndian>()?;
-        let mut dims = Vec::new();
+        let mut shape = Vec::new();
 
         for _ in 0..n_dimensions {
             let dim = reader.read_u64::<LittleEndian>()?;
-            dims.push(dim);
+            shape.push(dim);
         }
 
         let ggml_type = GgmlTensorType::try_from(reader.read_u32::<LittleEndian>()?)?;
         let offset = reader.read_u64::<LittleEndian>()?;
 
-        println!("Tensor: {}", name);
-        println!("Dimensions: {:?}", dims);
-        println!("GGML type: {:?}", ggml_type);
-        println!("Offset: {}", offset);
+        tensor_info.push(TensorInfo {
+            name,
+            shape,
+            ggml_type,
+            offset,
+        });
     }
 
-    Ok(())
+    Ok(GgufFile {
+        metadata: gguf_metadata,
+        tensors: tensor_info,
+    })
 }
