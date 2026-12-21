@@ -75,6 +75,83 @@ impl GgufMetadataValue {
     }
 }
 
+#[allow(non_camel_case_types)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[repr(u32)]
+pub enum GgmlTensorType {
+    F32 = 0,
+    F16 = 1,
+    Q4_0 = 2,
+    Q4_1 = 3,
+    Q5_0 = 6,
+    Q5_1 = 7,
+    Q8_0 = 8,
+    Q8_1 = 9,
+    Q2_K = 10,
+    Q3_K = 11,
+    Q4_K = 12,
+    Q5_K = 13,
+    Q6_K = 14,
+    Q8_K = 15,
+    IQ2_XXS = 16,
+    IQ2_XS = 17,
+    IQ3_XXS = 18,
+    IQ1_S = 19,
+    IQ4_NL = 20,
+    IQ3_S = 21,
+    IQ2_S = 22,
+    IQ4_XS = 23,
+    I8 = 24,
+    I16 = 25,
+    I32 = 26,
+    I64 = 27,
+    F64 = 28,
+    IQ1_M = 29,
+    BF16 = 30,
+}
+
+impl TryFrom<u32> for GgmlTensorType {
+    type Error = io::Error;
+
+    fn try_from(v: u32) -> Result<Self, Self::Error> {
+        match v {
+            0 => Ok(Self::F32),
+            1 => Ok(Self::F16),
+            2 => Ok(Self::Q4_0),
+            3 => Ok(Self::Q4_1),
+            6 => Ok(Self::Q5_0),
+            7 => Ok(Self::Q5_1),
+            8 => Ok(Self::Q8_0),
+            9 => Ok(Self::Q8_1),
+            10 => Ok(Self::Q2_K),
+            11 => Ok(Self::Q3_K),
+            12 => Ok(Self::Q4_K),
+            13 => Ok(Self::Q5_K),
+            14 => Ok(Self::Q6_K),
+            15 => Ok(Self::Q8_K),
+            16 => Ok(Self::IQ2_XXS),
+            17 => Ok(Self::IQ2_XS),
+            18 => Ok(Self::IQ3_XXS),
+            19 => Ok(Self::IQ1_S),
+            20 => Ok(Self::IQ4_NL),
+            21 => Ok(Self::IQ3_S),
+            22 => Ok(Self::IQ2_S),
+            23 => Ok(Self::IQ4_XS),
+            24 => Ok(Self::I8),
+            25 => Ok(Self::I16),
+            26 => Ok(Self::I32),
+            27 => Ok(Self::I64),
+            28 => Ok(Self::F64),
+            29 => Ok(Self::IQ1_M),
+            30 => Ok(Self::BF16),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unknown ggml_type: {v}"),
+            )),
+        }
+    }
+}
+
 pub fn parse_gguf(file: &Path) -> io::Result<()> {
     let file = File::open(file)?;
     let mut reader = BufReader::new(file);
@@ -104,10 +181,26 @@ pub fn parse_gguf(file: &Path) -> io::Result<()> {
         let key = read_gguf_string(&mut reader)?;
         let val_type = reader.read_u32::<LittleEndian>()?;
         let val = GgufMetadataValue::read_from(&mut reader, val_type)?;
+    }
 
-        println!("Key: {}", key);
-        println!("Type: {}", val_type);
-        println!("Value: {:?}", val);
+    // Parse tensor info
+    for _ in 0..tensor_count {
+        let name = read_gguf_string(&mut reader)?;
+        let n_dimensions = reader.read_u32::<LittleEndian>()?;
+        let mut dims = Vec::new();
+
+        for _ in 0..n_dimensions {
+            let dim = reader.read_u64::<LittleEndian>()?;
+            dims.push(dim);
+        }
+
+        let ggml_type = GgmlTensorType::try_from(reader.read_u32::<LittleEndian>()?)?;
+        let offset = reader.read_u64::<LittleEndian>()?;
+
+        println!("Tensor: {}", name);
+        println!("Dimensions: {:?}", dims);
+        println!("GGML type: {:?}", ggml_type);
+        println!("Offset: {}", offset);
     }
 
     Ok(())
