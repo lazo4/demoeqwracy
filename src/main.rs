@@ -92,19 +92,8 @@ fn main() {
     let gguf = parse_gguf(&resolved).unwrap();
     let tokenizer = tokenizer::build_tokenizer(&gguf).unwrap();
 
-    let encodings = tokenizer
-        .encode(
-            "<|im_start|>user\nHello!<|im_end|>\n",
-            &EncodeOptions::default(),
-        )
-        .wait()
-        .unwrap();
-    println!("IDs: {:?}", encodings[0].ids());
-
-    let mut decode_opts = DecodeOptions::default();
-    decode_opts.skip_special_tokens = false;
-
-    let text = tokenizer.decode(encodings[0].ids(), &decode_opts).unwrap();
-    println!("Decoded: {:?}", text);
-    // Prints: "<|im_start|>user\nHello!\n<|im_end|>\n"
+    println!(
+        "Offset: {}, alignment: {}",
+        gguf.data_offset, gguf.alignment
+    )
 }

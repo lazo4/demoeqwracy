@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     fs::File,
-    io::{self, BufReader, Read},
+    io::{self, BufReader, Read, Seek},
     path::Path,
 };
 
@@ -29,6 +29,8 @@ fn read_gguf_bool<R: Read>(r: &mut R) -> io::Result<bool> {
 pub struct GgufFile {
     pub metadata: HashMap<String, GgufMetadataValue>,
     pub tensors: Vec<TensorInfo>,
+    pub data_offset: u64,
+    pub alignment: u64,
 }
 
 #[derive(Debug)]
@@ -225,8 +227,37 @@ pub fn parse_gguf(file: &Path) -> io::Result<GgufFile> {
         });
     }
 
+    let alignment = match gguf_metadata.get("general.alignment") {
+        Some(GgufMetadataValue::Uint32(a)) => *a as u64,
+        Some(GgufMetadataValue::Uint64(a)) => *a,
+        Some(GgufMetadataValue::Int32(a)) if *a > 0 => *a as u64,
+        Some(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid general.alignment type or value",
+            ));
+        }
+        None => 32,
+    };
+
+    if alignment == 0 || !alignment.is_power_of_two() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Invalid alignment: {alignment} (must be a power of 2)"),
+        ));
+    }
+
+    // 2. Get current byte position right after the tensor_info table
+    let current_pos = reader.stream_position()?;
+
+    // 3. Align up to the next multiple of `alignment`
+    let padding = (alignment - (current_pos % alignment)) % alignment;
+    let data_offset = current_pos + padding;
+
     Ok(GgufFile {
         metadata: gguf_metadata,
         tensors: tensor_info,
+        data_offset,
+        alignment,
     })
 }
