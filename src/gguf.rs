@@ -1,11 +1,12 @@
 use std::{
     collections::HashMap,
     fs::File,
-    io::{self, BufReader, Read, Seek},
+    io::{self, BufReader, Cursor, Read, Seek},
     path::Path,
 };
 
 use byteorder::{LittleEndian, ReadBytesExt};
+use memmap2::Mmap;
 
 fn read_gguf_string<R: Read>(r: &mut R) -> io::Result<String> {
     let len = r.read_u64::<LittleEndian>()? as usize;
@@ -31,6 +32,7 @@ pub struct GgufFile {
     pub tensors: Vec<TensorInfo>,
     pub data_offset: u64,
     pub alignment: u64,
+    pub mmap: Mmap,
 }
 
 #[derive(Debug)]
@@ -171,7 +173,9 @@ impl TryFrom<u32> for GgmlTensorType {
 
 pub fn parse_gguf(file: &Path) -> io::Result<GgufFile> {
     let file = File::open(file)?;
-    let mut reader = BufReader::new(file);
+    let mmap = unsafe { Mmap::map(&file)? };
+
+    let mut reader = Cursor::new(&mmap);
 
     let mut magic = [0; 4];
     reader.read_exact(&mut magic)?;
@@ -259,5 +263,6 @@ pub fn parse_gguf(file: &Path) -> io::Result<GgufFile> {
         tensors: tensor_info,
         data_offset,
         alignment,
+        mmap,
     })
 }

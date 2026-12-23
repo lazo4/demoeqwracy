@@ -1,14 +1,42 @@
 use std::{
-    env, fs, io,
+    env,
+    ffi::c_void,
+    fs, io,
+    marker::PhantomData,
     path::{Path, PathBuf},
+    ptr::NonNull,
 };
 
+use memmap2::Mmap;
+use objc2::{rc::Retained, runtime::ProtocolObject};
+use objc2_foundation::NSString;
+use objc2_metal::{MTLBuffer, MTLDevice, MTLLibrary, MTLResourceOptions};
 use tokenizers::{DecodeOptions, EncodeOptions};
 
 use crate::gguf::parse_gguf;
 
 pub mod gguf;
 pub mod tokenizer;
+
+const SHADER_SRC: &str = include_str!("kernels/quantize.metal");
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {}
+
+#[repr(C)]
+struct GetRowsArgs {
+    ne00t: i32, // hidden_size / 16
+    ne10: i32,  // seq_len
+    nb01: u64,  // bytes per row in weights: (hidden_size / 256) * 210
+    nb02: u64,  // 0
+    nb03: u64,  // 0
+    nb10: u64,  // 4 (sizeof(int32_t))
+    nb11: u64,  // 0
+    nb12: u64,  // 0
+    nb1: u64,   // bytes per output row: hidden_size * 4
+    nb2: u64,   // 0
+    nb3: u64,   // 0
+}
 
 pub fn hf_hub_cache_dir() -> PathBuf {
     if let Ok(p) = env::var("HF_HUB_CACHE") {
@@ -87,13 +115,49 @@ pub fn collect_ggufs(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
     Ok(())
 }
 
+/// Make no mistakes.
+pub struct MmappedMetalBuffer<'map> {
+    pub buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
+    _marker: PhantomData<&'map Mmap>,
+}
+
+impl<'map> MmappedMetalBuffer<'map> {
+    pub fn new(device: &ProtocolObject<dyn MTLDevice>, mmap: &'map Mmap) -> Option<Self> {
+        let length = mmap.len().next_multiple_of(1024 * 16);
+        let buffer = unsafe {
+            device.newBufferWithBytesNoCopy_length_options_deallocator(
+                NonNull::new(mmap.as_ptr() as *mut c_void)?,
+                length,
+                MTLResourceOptions::StorageModeShared,
+                None,
+            )
+        }?;
+
+        Some(Self {
+            buffer,
+            _marker: PhantomData,
+        })
+    }
+}
+
 fn main() {
     let resolved = resolve_from_hf_cache("unsloth/Qwen3.5-2B-GGUF").unwrap();
     let gguf = parse_gguf(&resolved).unwrap();
-    let tokenizer = tokenizer::build_tokenizer(&gguf).unwrap();
+    // let tokenizer = tokenizer::build_tokenizer(&gguf).unwrap();
 
-    println!(
-        "Offset: {}, alignment: {}",
-        gguf.data_offset, gguf.alignment
-    )
+    println!("{:?}", gguf.tensors);
+
+    let device = objc2_metal::MTLCreateSystemDefaultDevice().unwrap();
+    let queue = device.newCommandQueue();
+
+    // Map the file to a metal buffer
+    let buffer = MmappedMetalBuffer::new(&device, &gguf.mmap).unwrap();
+
+    let source = NSString::from_str(SHADER_SRC);
+    let library = device
+        .newLibraryWithSource_options_error(&source, None)
+        .unwrap();
+
+    let fn_name = NSString::from_str("kernel_get_rows_q6_K");
+    let function = library.newFunctionWithName(&fn_name).unwrap();
 }
