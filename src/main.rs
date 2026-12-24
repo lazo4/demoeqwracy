@@ -10,7 +10,10 @@ use std::{
 use memmap2::Mmap;
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_foundation::NSString;
-use objc2_metal::{MTLBuffer, MTLDevice, MTLLibrary, MTLResourceOptions};
+use objc2_metal::{
+    MTLBuffer, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLComputeCommandEncoder,
+    MTLDevice, MTLLibrary, MTLResourceOptions, MTLSize,
+};
 use tokenizers::{DecodeOptions, EncodeOptions};
 
 use crate::gguf::parse_gguf;
@@ -142,6 +145,7 @@ impl<'map> MmappedMetalBuffer<'map> {
 
 fn main() {
     let resolved = resolve_from_hf_cache("unsloth/Qwen3.5-2B-GGUF").unwrap();
+    println!("resolved: {:?}", resolved);
     let gguf = parse_gguf(&resolved).unwrap();
     // let tokenizer = tokenizer::build_tokenizer(&gguf).unwrap();
 
@@ -160,4 +164,99 @@ fn main() {
 
     let fn_name = NSString::from_str("kernel_get_rows_q6_K");
     let function = library.newFunctionWithName(&fn_name).unwrap();
+
+    let pipeline = device
+        .newComputePipelineStateWithFunction_error(&function)
+        .unwrap();
+
+    // 1. Find token_embd.weight in the GGUF tensor table
+    let embd_tensor = gguf
+        .tensors
+        .iter()
+        .find(|t| t.name == "token_embd.weight")
+        .expect("token_embd.weight not found");
+
+    println!(
+        "Found token_embd.weight: shape={:?}, type={:?}, offset={}",
+        embd_tensor.shape, embd_tensor.ggml_type, embd_tensor.offset
+    );
+
+    let hidden_size = embd_tensor.shape[0] as usize;
+    let token_ids: Vec<i32> = vec![1]; // test token ID
+    let seq_len = token_ids.len();
+
+    let args = GetRowsArgs {
+        ne00t: (hidden_size / 16) as i32,
+        ne10: seq_len as i32,
+        nb01: ((hidden_size / 256) * 210) as u64,
+        nb02: 0,
+        nb03: 0,
+        nb10: std::mem::size_of::<i32>() as u64,
+        nb11: 0,
+        nb12: 0,
+        nb1: (hidden_size * std::mem::size_of::<f32>()) as u64,
+        nb2: 0,
+        nb3: 0,
+    };
+
+    // 2. Allocate input token buffer and output f32 embedding buffer
+    let ids_bytes = seq_len * std::mem::size_of::<i32>();
+    let ids_buf = unsafe {
+        device
+            .newBufferWithBytes_length_options(
+                NonNull::new(token_ids.as_ptr() as *mut c_void).unwrap(),
+                ids_bytes,
+                MTLResourceOptions::StorageModeShared,
+            )
+            .unwrap()
+    };
+
+    let out_bytes = seq_len * hidden_size * std::mem::size_of::<f32>();
+    let out_buf = device
+        .newBufferWithLength_options(out_bytes, MTLResourceOptions::StorageModeShared)
+        .unwrap();
+
+    // 3. Encode and execute on Metal
+    let queue = queue.expect("failed to create command queue");
+    let cmd_buf = queue.commandBuffer().unwrap();
+    let encoder = cmd_buf.computeCommandEncoder().unwrap();
+
+    encoder.setComputePipelineState(&pipeline);
+    unsafe {
+        encoder.setBytes_length_atIndex(
+            NonNull::new(&args as *const _ as *mut c_void).unwrap(),
+            std::mem::size_of::<GetRowsArgs>(),
+            0,
+        );
+        encoder.setBuffer_offset_atIndex(
+            Some(&buffer.buffer),
+            (gguf.data_offset + embd_tensor.offset) as usize,
+            1,
+        );
+        encoder.setBuffer_offset_atIndex(Some(&ids_buf), 0, 2);
+        encoder.setBuffer_offset_atIndex(Some(&out_buf), 0, 3);
+    }
+
+    let ne00t = hidden_size / 16;
+    let threads_per_tg = MTLSize {
+        width: 32,
+        height: 1,
+        depth: 1,
+    };
+    let tgs_per_grid = MTLSize {
+        width: ne00t.div_ceil(32) * seq_len,
+        height: 1,
+        depth: 1,
+    };
+
+    encoder.dispatchThreadgroups_threadsPerThreadgroup(tgs_per_grid, threads_per_tg);
+    encoder.endEncoding();
+
+    cmd_buf.commit();
+    cmd_buf.waitUntilCompleted();
+
+    // 4. Read back the f32 embedding vector directly from unified memory
+    let out_ptr = out_buf.contents().as_ptr() as *const f32;
+    let embeddings = unsafe { std::slice::from_raw_parts(out_ptr, seq_len * hidden_size) };
+    println!("First 10 embedding values: {:?}", &embeddings[..10]);
 }

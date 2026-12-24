@@ -4,26 +4,27 @@ using namespace metal;
 #define QK_K 256
 #define QK_NL 16
 
-struct block_q6_K {
-    uint8_t ql[QK_K / 2];      // 128 bytes
-    uint8_t qh[QK_K / 4];      //  64 bytes
-    int8_t  scales[QK_K / 16]; //  16 bytes
-    half    d;                 //   2 bytes (210 bytes total)
-};
+typedef struct {
+    uint8_t ql[QK_K/2];      // quants, lower 4 bits
+    uint8_t qh[QK_K/4];      // quants, upper 2 bits
+    int8_t  scales[QK_K/16]; // scales, quantized with 8 bits
+    half d;             // super-block scale
+} block_q6_K;
 
-struct GetRowsArgs {
-    int32_t  ne00t; // hidden_size / 16
-    int32_t  ne10;  // seq_len
-    uint64_t nb01;  // row stride in src0 bytes: (hidden_size / 256) * 210
-    uint64_t nb02;  // 0
-    uint64_t nb03;  // 0
-    uint64_t nb10;  // 4 (sizeof(int32_t))
-    uint64_t nb11;  // 0
-    uint64_t nb12;  // 0
-    uint64_t nb1;   // row stride in dst bytes: hidden_size * 4
-    uint64_t nb2;   // 0
-    uint64_t nb3;   // 0
-};
+typedef struct {
+    int32_t  ne00t;
+    int32_t  ne00;
+    uint64_t nb01;
+    uint64_t nb02;
+    uint64_t nb03;
+    int32_t  ne10;
+    uint64_t nb10;
+    uint64_t nb11;
+    uint64_t nb12;
+    uint64_t nb1;
+    uint64_t nb2;
+    uint64_t nb3;
+} ggml_metal_kargs_get_rows;
 
 void dequantize_q6_K(device const block_q6_K *xb, short il, thread float4x4 & reg) {
     const half d_all = xb->d;
@@ -50,10 +51,10 @@ void dequantize_q6_K(device const block_q6_K *xb, short il, thread float4x4 & re
         const uint32_t  low = (ql[2*i] | (uint32_t)(ql[2*i+1] << 16)) & kmask2;
         const uint32_t high = (qh[2*i] | (uint32_t)(qh[2*i+1] << 16)) & kmask1;
         const uint32_t q = ((high << shl_h) >> shr_h) | (low >> shr_l);
-        reg[i][0] = (typename value_type<type4x4>::type) (dl0 *  ((half)(q & 0xFF))       - ml);
-        reg[i][1] = (typename value_type<type4x4>::type) (dl1 * ((float)(q & 0xFF00))     - ml);
-        reg[i][2] = (typename value_type<type4x4>::type) (dl2 * ((float)(q & 0xFF0000))   - ml);
-        reg[i][3] = (typename value_type<type4x4>::type) (dl3 * ((float)(q & 0xFF000000)) - ml);
+        reg[i][0] = (float) (dl0 *  ((half)(q & 0xFF))       - ml);
+        reg[i][1] = (float) (dl1 * ((float)(q & 0xFF00))     - ml);
+        reg[i][2] = (float) (dl2 * ((float)(q & 0xFF0000))   - ml);
+        reg[i][3] = (float) (dl3 * ((float)(q & 0xFF000000)) - ml);
     }
 }
 
